@@ -862,12 +862,14 @@ void CodeEdit::gui_input(const Ref<InputEvent> &p_gui_input) {
 	/* Indentation */
 	if (k->is_action("ui_text_indent", true)) {
 		do_indent();
+		_reset_caret_blink_timer();
 		accept_event();
 		return;
 	}
 
 	if (k->is_action("ui_text_dedent", true)) {
 		unindent_lines();
+		_reset_caret_blink_timer();
 		accept_event();
 		return;
 	}
@@ -1360,6 +1362,7 @@ void CodeEdit::_new_line(bool p_split_current_line, bool p_above) {
 	if (!is_editable()) {
 		return;
 	}
+	_reset_caret_blink_timer();
 
 	begin_complex_operation();
 	begin_multicaret_edit();
@@ -4135,12 +4138,6 @@ void CodeEdit::_filter_code_completion_candidates_impl() {
 
 	/* No options to complete, cancel. */
 	if (code_completion_options_new.is_empty()) {
-		cancel_code_completion();
-		return;
-	}
-
-	/* A perfect match, stop completion. */
-	if (code_completion_options_new.size() == 1 && string_to_complete == code_completion_options_new[0].display) {
 		cancel_code_completion();
 		return;
 	}

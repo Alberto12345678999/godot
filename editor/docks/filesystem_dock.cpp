@@ -78,6 +78,14 @@
 #include "scene/resources/packed_scene.h"
 #include "servers/display/display_server.h"
 
+#ifdef WEB_ENABLED
+#include "core/os/time.h"
+#include "editor/export/project_zip_packer.h"
+extern "C" {
+extern void godot_js_os_download_buffer(const uint8_t *p_buf, int p_buf_size, const char *p_name, const char *p_mime);
+}
+#endif // WEB_ENABLED
+
 Control *FileSystemTree::make_custom_tooltip(const String &p_text) const {
 	TreeItem *item = get_item_at_position(get_local_mouse_position());
 	if (!item) {
@@ -816,8 +824,13 @@ void FileSystemDock::_navigate_to_path(const String &p_path, bool p_select_in_fa
 		return;
 	}
 
-	// Unfold all folders along the path (minus itself).
-	TreeItem *ti = (*directory_ptr)->get_parent();
+	// Unfold all folders along the path...
+	TreeItem *ti = *directory_ptr;
+	// ...minus itself, if the target is a folder.
+	if (target_path == base_dir_path) {
+		ti = ti->get_parent();
+	}
+
 	while (ti) {
 		ti->set_collapsed(false);
 		ti = ti->get_parent();
@@ -1025,7 +1038,6 @@ void FileSystemDock::_update_file_list(bool p_keep_selection, const Vector<Strin
 	_set_current_path_line_edit_text(current_path);
 
 	String directory = current_path;
-	String file = "";
 
 	int thumbnail_size = thumbnail_size_setting * EDSCALE;
 	Ref<Texture2D> folder_thumbnail;
@@ -1135,7 +1147,6 @@ void FileSystemDock::_update_file_list(bool p_keep_selection, const Vector<Strin
 		EditorFileSystemDirectory *efd = EditorFileSystem::get_singleton()->get_filesystem_path(directory);
 		if (!efd) {
 			directory = current_path.get_base_dir();
-			file = current_path.get_file();
 			efd = EditorFileSystem::get_singleton()->get_filesystem_path(directory);
 		}
 		if (!efd) {
@@ -1262,7 +1273,7 @@ void FileSystemDock::_update_file_list(bool p_keep_selection, const Vector<Strin
 			valid_selection.insert(item_index);
 		}
 
-		if (!p_keep_selection && !file.is_empty() && fname == file) {
+		if (!p_keep_selection && current_path == fpath) {
 			files->select(item_index, true);
 			files->ensure_current_is_visible();
 		}
@@ -1871,12 +1882,14 @@ void FileSystemDock::_folder_removed(const String &p_folder) {
 
 void FileSystemDock::_rename_operation_confirm(bool p_from_tree) {
 	String new_name;
-	TreeItem *ti = tree->get_edited();
-	int col_index = tree->get_edited_column();
+	TreeItem *ti = nullptr;
+	int file_index = -1;
 
 	if (p_from_tree) {
-		new_name = ti->get_text(col_index).strip_edges();
+		ti = tree->get_edited();
+		new_name = ti->get_text(0).strip_edges();
 	} else {
+		file_index = files->get_current();
 		new_name = files->get_edit_text().strip_edges();
 	}
 	String old_name = to_rename.is_file ? to_rename.path.get_file() : to_rename.path.left(-1).get_file();
@@ -1901,7 +1914,7 @@ void FileSystemDock::_rename_operation_confirm(bool p_from_tree) {
 	// Restore original name.
 	if (rename_error) {
 		if (ti) {
-			ti->set_text(col_index, old_name);
+			ti->set_text(0, old_name);
 		}
 		return;
 	}
@@ -1926,7 +1939,7 @@ void FileSystemDock::_rename_operation_confirm(bool p_from_tree) {
 	if (new_exist) {
 		EditorNode::get_singleton()->show_warning(TTRC("A file or folder with this name already exists."));
 		if (ti) {
-			ti->set_text(col_index, old_name);
+			ti->set_text(0, old_name);
 		}
 		return;
 	}
@@ -1946,7 +1959,7 @@ void FileSystemDock::_rename_operation_confirm(bool p_from_tree) {
 
 	EditorSceneTabs::get_singleton()->set_current_tab(current_tab);
 
-	if (ti) {
+	if (ti || file_index >= 0) {
 		current_path = new_path;
 		current_path_line_edit->set_text(current_path);
 	}
@@ -2285,6 +2298,45 @@ void FileSystemDock::_file_option(int p_option, const Vector<String> &p_selected
 
 			String dir = ProjectSettings::get_singleton()->globalize_path(fpath);
 			OS::get_singleton()->shell_show_in_file_manager(dir, true);
+		} break;
+
+		case FILE_MENU_DOWNLOAD: {
+#ifdef WEB_ENABLED
+			String fpath = ProjectSettings::get_singleton()->globalize_path(current_path);
+			const bool is_directory = DirAccess::dir_exists_absolute(fpath);
+			if (is_directory) {
+				String output_name;
+				if (current_path == "res://") {
+					output_name = ProjectZIPPacker::get_project_zip_safe_name();
+				} else {
+					output_name = fpath.rstrip("/").get_file().to_lower().replace_char(' ', '_');
+					const String datetime_safe =
+							Time::get_singleton()->get_datetime_string_from_system(false, true).replace_char(' ', '_');
+					output_name = vformat("%s_%s.zip", output_name, datetime_safe);
+				}
+				const String output_path = String("/tmp").path_join(output_name);
+				ProjectZIPPacker::pack_zip_absolute_path(output_path, fpath);
+
+				{
+					Ref<FileAccess> f = FileAccess::open(output_path, FileAccess::READ);
+					ERR_FAIL_COND_MSG(f.is_null(), "Unable to create ZIP file.");
+					LocalVector<uint8_t> buf;
+					buf.resize(f->get_length());
+					f->get_buffer(buf.ptr(), buf.size());
+					godot_js_os_download_buffer(buf.ptr(), buf.size(), output_name.utf8().get_data(), "application/zip");
+				}
+
+				// Remove the temporary file since it was sent to the user's native filesystem as a download.
+				DirAccess::remove_file_or_error(output_path);
+			} else {
+				Ref<FileAccess> f = FileAccess::open(current_path, FileAccess::READ);
+				ERR_FAIL_COND_MSG(f.is_null(), vformat("Failed to open file %s", current_path));
+				LocalVector<uint8_t> buf;
+				buf.resize(f->get_length());
+				f->get_buffer(buf.ptr(), buf.size());
+				godot_js_os_download_buffer(buf.ptr(), buf.size(), current_path.get_file().utf8().get_data(), "application/octet-stream");
+			}
+#endif // WEB_ENABLED
 		} break;
 
 		case FILE_MENU_OPEN_EXTERNAL: {
@@ -2809,6 +2861,10 @@ int FileSystemDock::_get_menu_option_from_key(const Ref<InputEventKey> &p_key) {
 		return FILE_MENU_OPEN_EXTERNAL;
 	} else if (ED_IS_SHORTCUT("filesystem_dock/open_in_terminal", p_key)) {
 		return FILE_MENU_OPEN_IN_TERMINAL;
+#endif
+#ifdef WEB_ENABLED
+	} else if (ED_IS_SHORTCUT("filesystem_dock/download_source", p_key)) {
+		return FILE_MENU_DOWNLOAD;
 #endif
 	} else if (ED_IS_SHORTCUT("filesystem_dock/focus_path", p_key)) {
 		return EXTRA_FOCUS_PATH;
@@ -3670,19 +3726,27 @@ void FileSystemDock::_file_and_folders_fill_popup(PopupMenu *p_popup, const Vect
 			p_popup->add_separator();
 			added_separator = true;
 		}
+		{
+			// Opening the system file manager is not supported on the Android and web editors.
+			const bool is_directory = fpath.ends_with("/");
 
-		// Opening the system file manager is not supported on the Android and web editors.
-		const bool is_directory = fpath.ends_with("/");
+			p_popup->add_icon_shortcut(get_editor_theme_icon(SNAME("Terminal")), ED_GET_SHORTCUT("filesystem_dock/open_in_terminal"), FILE_MENU_OPEN_IN_TERMINAL);
+			p_popup->set_item_text(p_popup->get_item_index(FILE_MENU_OPEN_IN_TERMINAL), is_directory ? TTRC("Open in Terminal") : TTRC("Open Folder in Terminal"));
 
-		p_popup->add_icon_shortcut(get_editor_theme_icon(SNAME("Terminal")), ED_GET_SHORTCUT("filesystem_dock/open_in_terminal"), FILE_MENU_OPEN_IN_TERMINAL);
-		p_popup->set_item_text(p_popup->get_item_index(FILE_MENU_OPEN_IN_TERMINAL), is_directory ? TTRC("Open in Terminal") : TTRC("Open Folder in Terminal"));
+			if (!is_directory) {
+				p_popup->add_icon_shortcut(get_editor_theme_icon(SNAME("ExternalLink")), ED_GET_SHORTCUT("filesystem_dock/open_in_external_program"), FILE_MENU_OPEN_EXTERNAL);
+			}
 
-		if (!is_directory) {
-			p_popup->add_icon_shortcut(get_editor_theme_icon(SNAME("ExternalLink")), ED_GET_SHORTCUT("filesystem_dock/open_in_external_program"), FILE_MENU_OPEN_EXTERNAL);
+			p_popup->add_icon_shortcut(get_editor_theme_icon(SNAME("Filesystem")), ED_GET_SHORTCUT("filesystem_dock/show_in_explorer"), FILE_MENU_SHOW_IN_EXPLORER);
+			p_popup->set_item_text(p_popup->get_item_index(FILE_MENU_SHOW_IN_EXPLORER), is_directory ? OS::get_singleton()->get_platform_string(OS::PLATFORM_STRING_FILE_MANAGER_OPEN) : OS::get_singleton()->get_platform_string(OS::PLATFORM_STRING_FILE_MANAGER_SHOW));
 		}
-
-		p_popup->add_icon_shortcut(get_editor_theme_icon(SNAME("Filesystem")), ED_GET_SHORTCUT("filesystem_dock/show_in_explorer"), FILE_MENU_SHOW_IN_EXPLORER);
-		p_popup->set_item_text(p_popup->get_item_index(FILE_MENU_SHOW_IN_EXPLORER), is_directory ? OS::get_singleton()->get_platform_string(OS::PLATFORM_STRING_FILE_MANAGER_OPEN) : OS::get_singleton()->get_platform_string(OS::PLATFORM_STRING_FILE_MANAGER_SHOW));
+#endif
+#ifdef WEB_ENABLED
+		{
+			const bool is_directory = fpath.ends_with("/");
+			p_popup->add_icon_shortcut(get_editor_theme_icon(SNAME("Download")), ED_GET_SHORTCUT("filesystem_dock/download_source"), FILE_MENU_DOWNLOAD);
+			p_popup->set_item_text(p_popup->get_item_index(FILE_MENU_DOWNLOAD), is_directory ? TTRC("Download Folder as ZIP") : TTRC("Download File"));
+		}
 #endif
 
 		current_path = fpath;
@@ -4090,6 +4154,10 @@ bool FileSystemDock::_get_imported_files(const String &p_path, String &r_extensi
 	Ref<DirAccess> da = DirAccess::open(p_path);
 	ERR_FAIL_COND_V(da.is_null(), false);
 
+	if (da->file_exists(".gdignore")) {
+		return true;
+	}
+
 	da->list_dir_begin();
 	String n = da->get_next();
 	while (!n.is_empty()) {
@@ -4138,42 +4206,17 @@ void FileSystemDock::_update_import_dock() {
 	Vector<String> efiles;
 	String extension;
 	for (const String &fpath : selected) {
-		_get_imported_files(fpath, extension, efiles);
-	}
-
-	// Check import.
-	Vector<String> imports;
-	String import_type;
-	for (int i = 0; i < efiles.size(); i++) {
-		const String &fpath = efiles[i];
-		Ref<ConfigFile> cf;
-		cf.instantiate();
-		Error err = cf->load(fpath + ".import");
-		if (err != OK) {
-			imports.clear();
+		if (!_get_imported_files(fpath, extension, efiles)) {
 			break;
 		}
-
-		String type;
-		if (cf->has_section_key("remap", "type")) {
-			type = cf->get_value("remap", "type");
-		}
-		if (import_type.is_empty()) {
-			import_type = type;
-		} else if (import_type != type) {
-			// All should be the same type.
-			imports.clear();
-			break;
-		}
-		imports.push_back(fpath);
 	}
 
-	if (imports.is_empty()) {
+	if (efiles.is_empty()) {
 		ImportDock::get_singleton()->clear();
-	} else if (imports.size() == 1) {
-		ImportDock::get_singleton()->set_edit_path(imports[0]);
+	} else if (efiles.size() == 1) {
+		ImportDock::get_singleton()->set_edit_path(efiles[0]);
 	} else {
-		ImportDock::get_singleton()->set_edit_multiple_paths(imports);
+		ImportDock::get_singleton()->set_edit_multiple_paths(efiles);
 	}
 
 	import_dock_needs_update = false;
@@ -4342,6 +4385,8 @@ void FileSystemDock::load_layout_from_config(const Ref<ConfigFile> &p_layout, co
 		} else {
 			uncollapsed_tis = { "res://" };
 		}
+
+		favorites_item->set_collapsed(!uncollapsed_tis.has("Favorites"));
 
 		TreeItem *item = tree->get_item_with_metadata("res://", 0);
 		item->set_collapsed_recursive(true);
@@ -4515,11 +4560,13 @@ FileSystemDock::FileSystemDock() {
 	ED_SHORTCUT_OVERRIDE("filesystem_dock/rename", "macos", Key::ENTER);
 #if !defined(ANDROID_ENABLED) && !defined(WEB_ENABLED)
 	// Opening the system file manager or opening in an external program is not supported on the Android and web editors.
-	ED_SHORTCUT("filesystem_dock/show_in_explorer", TTRC("Open in File Manager"), KeyModifierMask::CMD_OR_CTRL | KeyModifierMask::ALT | Key::R);
+	ED_SHORTCUT("filesystem_dock/show_in_explorer", OS::get_singleton()->get_platform_string(OS::PLATFORM_STRING_FILE_MANAGER_OPEN), KeyModifierMask::CMD_OR_CTRL | KeyModifierMask::ALT | Key::R);
 	ED_SHORTCUT("filesystem_dock/open_in_external_program", TTRC("Open in External Program"), KeyModifierMask::CMD_OR_CTRL | KeyModifierMask::ALT | Key::E);
 	ED_SHORTCUT("filesystem_dock/open_in_terminal", TTRC("Open in Terminal"), KeyModifierMask::CMD_OR_CTRL | KeyModifierMask::ALT | Key::T);
 #endif
-
+#ifdef WEB_ENABLED
+	ED_SHORTCUT("filesystem_dock/download_source", TTRC("Download File(s)"), Key::NONE);
+#endif
 	ED_SHORTCUT("filesystem_dock/focus_path", TTRC("Focus Path"), KeyModifierMask::CMD_OR_CTRL | Key::L);
 	// Allow both Cmd + L and Cmd + Shift + G to match Safari's and Finder's shortcuts respectively.
 	ED_SHORTCUT_OVERRIDE_ARRAY("filesystem_dock/focus_path", "macos",
@@ -4576,7 +4623,6 @@ FileSystemDock::FileSystemDock() {
 
 	button_toggle_display_mode = memnew(Button);
 	button_toggle_display_mode->connect(SceneStringName(pressed), callable_mp(this, &FileSystemDock::_change_split_mode));
-	button_toggle_display_mode->set_focus_mode(FOCUS_ACCESSIBILITY);
 	button_toggle_display_mode->set_tooltip_text(TTRC("Change Split Mode"));
 	button_toggle_display_mode->set_theme_type_variation("FlatMenuButton");
 	toolbar_hbc->add_child(button_toggle_display_mode);
@@ -4654,6 +4700,21 @@ FileSystemDock::FileSystemDock() {
 	file_list_button_sort = _create_file_menu_button();
 	path_hb->add_child(file_list_button_sort);
 
+	files = memnew(FileSystemList);
+	files->set_accessibility_name(TTRC("Files"));
+	files->set_select_mode(ItemList::SELECT_MULTI);
+	files->set_scroll_hint_mode(ItemList::SCROLL_HINT_MODE_TOP);
+	files->set_allow_rmb_select(true);
+	files->set_custom_minimum_size(Size2(0, 15 * EDSCALE));
+	files->set_v_size_flags(Control::SIZE_EXPAND_FILL);
+	SET_DRAG_FORWARDING_GCD(files, FileSystemDock);
+	files->connect("item_clicked", callable_mp(this, &FileSystemDock::_file_list_item_clicked));
+	files->connect(SceneStringName(gui_input), callable_mp(this, &FileSystemDock::_file_list_gui_input));
+	files->connect("multi_selected", callable_mp(this, &FileSystemDock::_file_multi_selected));
+	files->connect("empty_clicked", callable_mp(this, &FileSystemDock::_file_list_empty_clicked));
+	files->connect("item_edited", callable_mp(this, &FileSystemDock::_rename_operation_confirm).bind(false));
+	file_list_vb->add_child(files);
+
 	bottom_toolbar_hbc = memnew(HBoxContainer);
 	bottom_toolbar_hbc->set_alignment(BoxContainer::ALIGNMENT_END);
 	file_list_vb->add_child(bottom_toolbar_hbc);
@@ -4681,21 +4742,6 @@ FileSystemDock::FileSystemDock() {
 	button_file_list_display_mode->set_accessibility_name(TTRC("Display Mode"));
 	button_file_list_display_mode->set_theme_type_variation("FlatMenuButton");
 	bottom_toolbar_hbc->add_child(button_file_list_display_mode);
-
-	files = memnew(FileSystemList);
-	files->set_accessibility_name(TTRC("Files"));
-	files->set_select_mode(ItemList::SELECT_MULTI);
-	files->set_scroll_hint_mode(ItemList::SCROLL_HINT_MODE_TOP);
-	files->set_allow_rmb_select(true);
-	files->set_custom_minimum_size(Size2(0, 15 * EDSCALE));
-	files->set_v_size_flags(Control::SIZE_EXPAND_FILL);
-	SET_DRAG_FORWARDING_GCD(files, FileSystemDock);
-	files->connect("item_clicked", callable_mp(this, &FileSystemDock::_file_list_item_clicked));
-	files->connect(SceneStringName(gui_input), callable_mp(this, &FileSystemDock::_file_list_gui_input));
-	files->connect("multi_selected", callable_mp(this, &FileSystemDock::_file_multi_selected));
-	files->connect("empty_clicked", callable_mp(this, &FileSystemDock::_file_list_empty_clicked));
-	files->connect("item_edited", callable_mp(this, &FileSystemDock::_rename_operation_confirm).bind(false));
-	file_list_vb->add_child(files);
 
 	scanning_vb = memnew(VBoxContainer);
 	scanning_vb->hide();
@@ -4809,6 +4855,14 @@ FileSystemDock::FileSystemDock() {
 	display_mode = DISPLAY_MODE_TREE_ONLY;
 	old_display_mode = DISPLAY_MODE_TREE_ONLY;
 	file_list_display_mode = FILE_LIST_DISPLAY_THUMBNAILS;
+
+	List<PropertyInfo> property_list;
+	ProjectSettings::get_singleton()->get_property_list(&property_list);
+	for (const PropertyInfo &pi : property_list) {
+		if (pi.type == Variant::STRING && pi.hint == PROPERTY_HINT_FILE) {
+			path_project_settings.push_back(pi.name);
+		}
+	}
 
 	ProjectSettings::get_singleton()->connect("settings_changed", callable_mp(this, &FileSystemDock::_project_settings_changed));
 	EditorSettings::get_singleton()->connect("_favorites_changed", callable_mp(this, &FileSystemDock::update_all));

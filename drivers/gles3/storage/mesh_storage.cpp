@@ -591,9 +591,9 @@ void MeshStorage::mesh_surface_update_index_region(RID p_mesh, int p_surface, in
 	ERR_FAIL_COND(p_offset + data_size > mesh->surfaces[p_surface]->index_buffer_size);
 	const uint8_t *r = p_data.ptr();
 
-	glBindBuffer(GL_ARRAY_BUFFER, mesh->surfaces[p_surface]->index_buffer);
-	glBufferSubData(GL_ARRAY_BUFFER, p_offset, data_size, r);
-	glBindBuffer(GL_ARRAY_BUFFER, 0);
+	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mesh->surfaces[p_surface]->index_buffer);
+	glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, p_offset, data_size, r);
+	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
 }
 
 void MeshStorage::mesh_surface_set_material(RID p_mesh, int p_surface, RID p_material) {
@@ -1698,6 +1698,13 @@ void MeshStorage::_multimesh_make_local(MultiMesh *multimesh) const {
 			}
 		} else {
 			memset(w, 0, (size_t)multimesh->instances * multimesh->stride_cache * sizeof(float));
+			if (multimesh->uses_custom_data && !multimesh->uses_colors) {
+				uint16_t one = Math::make_half_float(1.0f);
+				uint16_t val[4] = { one, one, one, one };
+				for (int i = 0; i < multimesh->instances; i++) {
+					memcpy(w + i * multimesh->stride_cache + multimesh->color_offset_cache, val, 2 * 4);
+				}
+			}
 		}
 	}
 	uint32_t data_cache_dirty_region_count = Math::division_round_up(multimesh->instances, MULTIMESH_DIRTY_REGION_SIZE);
@@ -2076,6 +2083,12 @@ void MeshStorage::_multimesh_set_buffer(RID p_multimesh, const Vector<float> &p_
 				float *dataptr = w + i * old_stride + (multimesh->xform_format == RSE::MULTIMESH_TRANSFORM_2D ? 8 : 12) + (multimesh->uses_colors ? 4 : 0);
 				float *newptr = w + i * multimesh->stride_cache + multimesh->custom_data_offset_cache;
 				uint16_t val[4] = { Math::make_half_float(dataptr[0]), Math::make_half_float(dataptr[1]), Math::make_half_float(dataptr[2]), Math::make_half_float(dataptr[3]) };
+				memcpy(newptr, val, 2 * 4);
+			}
+			if (!multimesh->uses_colors) {
+				float *newptr = w + i * multimesh->stride_cache + multimesh->color_offset_cache;
+				uint16_t one = Math::make_half_float(1.0f);
+				uint16_t val[4] = { one, one, one, one };
 				memcpy(newptr, val, 2 * 4);
 			}
 		}

@@ -905,20 +905,21 @@ bool Node::can_process_notification(int p_what) const {
 }
 
 bool Node::can_process() const {
-	return is_inside_tree() && !data.tree->is_suspended() && _can_process(data.tree->is_paused());
+	return is_inside_tree() && _can_process(data.tree->is_paused());
 }
 
 bool Node::_can_process(bool p_paused) const {
 	ProcessMode process_mode;
 
+	bool is_suspended = data.tree->is_suspended() && !data.ignore_suspend;
 	if (data.process_mode == PROCESS_MODE_INHERIT) {
 		if (!data.process_owner) {
-			process_mode = PROCESS_MODE_PAUSABLE;
+			process_mode = is_suspended ? PROCESS_MODE_DISABLED : PROCESS_MODE_PAUSABLE;
 		} else {
 			process_mode = data.process_owner->data.process_mode;
 		}
 	} else {
-		process_mode = data.process_mode;
+		process_mode = is_suspended ? PROCESS_MODE_DISABLED : data.process_mode;
 	}
 
 	// The owner can't be set to inherit, must be a bug.
@@ -2897,7 +2898,7 @@ Node *Node::_duplicate(int p_flags, HashMap<const Node *, Node *> *r_duplimap) c
 	}
 
 	if (get_name() != String()) {
-		node->set_name(get_name());
+		node->_set_name_nocheck(get_name());
 	}
 
 #ifdef TOOLS_ENABLED
@@ -3097,7 +3098,7 @@ void Node::_duplicate_scripts(const Node *p_original, Node *p_copy, int p_flags)
 		Node *original = p_original->get_child(i, false);
 		// If using instantiation and the child structure changed, getting it by index will result in
 		// fetching values from the wrong nodes. So use the slower (but more accurate) path method.
-		Node *copy = instantiated ? p_copy->get_node(get_path_to(original)) : p_copy->get_child(i, false);
+		Node *copy = instantiated ? p_copy->get_node(NodePath({ original->get_name() }, false)) : p_copy->get_child(i, false);
 		ERR_FAIL_NULL_MSG(copy, "Child node disappeared while duplicating.");
 		_duplicate_scripts(original, copy, p_flags);
 	}
@@ -3161,7 +3162,7 @@ void Node::_duplicate_properties(const Node *p_root, const Node *p_original, Nod
 		Node *original = p_original->get_child(i, false);
 		// If using instantiation and the child structure changed, getting it by index will result in
 		// fetching values from the wrong nodes. So use the slower (but more accurate) path method.
-		Node *copy = instantiated ? p_copy->get_node(get_path_to(original)) : p_copy->get_child(i, false);
+		Node *copy = instantiated ? p_copy->get_node(NodePath({ original->get_name() }, false)) : p_copy->get_child(i, false);
 		ERR_FAIL_NULL_MSG(copy, "Child node disappeared while duplicating.");
 		_duplicate_properties(p_root, original, copy, p_flags);
 	}
@@ -3776,7 +3777,7 @@ Transform2D Node::get_accessibility_transform() const {
 }
 
 void Node::queue_accessibility_update() {
-	if (is_inside_tree() && !is_part_of_edited_scene()) {
+	if (is_inside_tree() && data.tree->is_accessibility_supported() && !is_part_of_edited_scene()) {
 		data.tree->_accessibility_notify_change(this);
 	}
 }
@@ -4146,6 +4147,8 @@ Node::Node() {
 
 	data.physics_process_internal = false;
 	data.process_internal = false;
+
+	data.ignore_suspend = false;
 
 	data.input = false;
 	data.shortcut_input = false;

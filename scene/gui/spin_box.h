@@ -75,6 +75,7 @@ class SpinBox : public Range {
 	void _set_error(const String &p_error);
 	void _text_submitted(const String &p_string);
 	void _text_changed(const String &p_string);
+	void _focus_entered();
 
 	String format;
 	String plural_format;
@@ -149,6 +150,13 @@ class SpinBox : public Range {
 		int field_and_buttons_separation = 0;
 		int buttons_width = 0;
 		int icon_max_width = 0;
+
+		Ref<AudioStream> focus_sound;
+		Ref<AudioStream> pressed_sound;
+		Ref<AudioStream> pressed_disabled_sound;
+		Ref<AudioStream> drag_started_sound;
+		Ref<AudioStream> drag_ended_sound;
+
 #ifndef DISABLE_DEPRECATED
 		Ref<Texture2D> updown_icon;
 		bool is_updown_assigned = false;

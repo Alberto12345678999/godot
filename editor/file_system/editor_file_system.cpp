@@ -850,6 +850,11 @@ bool EditorFileSystem::_scan_import_support(const Vector<String> &reimports) {
 }
 
 bool EditorFileSystem::_update_scan_actions() {
+	if (updating_scan_actions) {
+		return false;
+	}
+	updating_scan_actions = true;
+
 	sources_changed.clear();
 
 	// We need to update the script global class names before the reimports to be sure that
@@ -937,6 +942,7 @@ bool EditorFileSystem::_update_scan_actions() {
 					Ref<FileAccess> f = FileAccess::open(new_file_path + ".uid", FileAccess::WRITE);
 					if (f.is_valid()) {
 						ia.new_file->uid = ResourceUID::get_singleton()->create_id_for_path(new_file_path);
+						ResourceUID::get_singleton()->add_id(ia.new_file->uid, new_file_path);
 						f->store_line(ResourceUID::get_singleton()->id_to_text(ia.new_file->uid));
 					}
 				}
@@ -1070,6 +1076,7 @@ bool EditorFileSystem::_update_scan_actions() {
 	}
 	scan_actions.clear();
 
+	updating_scan_actions = false;
 	return fs_changed;
 }
 
@@ -1918,7 +1925,8 @@ bool EditorFileSystem::_find_file(const String &p_file, EditorFileSystemDirector
 
 		if (idx == -1) {
 			// Only create a missing directory in memory when it exists on disk.
-			if (!dir->dir_exists(fs->get_path().path_join(path_bit))) {
+			String dir_path = fs->get_path().path_join(path_bit);
+			if (!dir->dir_exists(ProjectSettings::get_singleton()->globalize_path(dir_path))) {
 				return false;
 			}
 			EditorFileSystemDirectory *efsd = memnew(EditorFileSystemDirectory);

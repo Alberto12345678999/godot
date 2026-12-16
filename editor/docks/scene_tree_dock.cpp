@@ -84,7 +84,14 @@ void SceneTreeDock::_nodes_drag_begin() {
 }
 
 void SceneTreeDock::_quick_open(const String &p_file_path) {
-	instantiate_scenes({ p_file_path }, scene_tree->get_selected());
+	List<Node *> selection = editor_selection->get_top_selected_node_list();
+	if (selection.is_empty()) {
+		instantiate_scenes({ p_file_path }, nullptr);
+	} else {
+		for (Node *node : selection) {
+			instantiate_scenes({ p_file_path }, node);
+		}
+	}
 }
 
 static void _restore_treeitem_custom_color(TreeItem *p_item) {
@@ -105,7 +112,8 @@ void SceneTreeDock::_inspect_hovered_node() {
 		return;
 	}
 
-	TreeItem *item = tree->get_item_with_metadata(node_hovered_now->get_path());
+	const NodePath np = edited_scene->get_path_to(node_hovered_now);
+	TreeItem *item = tree->get_item_with_metadata(np);
 
 	_restore_treeitem_custom_color(tree_item_inspected);
 	tree_item_inspected = item;
@@ -151,7 +159,7 @@ void SceneTreeDock::input(const Ref<InputEvent> &p_event) {
 
 	Ref<InputEventMouseButton> mb = p_event;
 
-	if (mb.is_valid() && (mb->get_button_index() == MouseButton::LEFT || mb->get_button_index() == MouseButton::RIGHT)) {
+	if (mb.is_valid() && mb->get_button_index() == MouseButton::LEFT) {
 		Tree *tree = scene_tree->get_scene_tree();
 		if (mb->is_pressed() && tree->get_rect().has_point(tree->get_local_mouse_position())) {
 			tree_clicked = true;
@@ -404,7 +412,7 @@ void SceneTreeDock::_perform_instantiate_scenes(const Vector<String> &p_files, N
 	}
 
 	EditorUndoRedoManager *undo_redo = EditorUndoRedoManager::get_singleton();
-	undo_redo->create_action_for_history(TTRN("Instantiate Scene", "Instantiate Scenes", instances.size()), editor_data->get_current_edited_scene_history_id());
+	undo_redo->create_action_for_history(TPL(instances.size(), TTR("Instantiate Scene"), TTR("Instantiate Scenes")), editor_data->get_current_edited_scene_history_id(), UndoRedo::MERGE_ALL);
 	undo_redo->add_do_method(editor_selection, "clear");
 
 	for (int i = 0; i < instances.size(); i++) {
@@ -474,7 +482,7 @@ void SceneTreeDock::_perform_create_audio_stream_players(const Vector<String> &p
 	}
 
 	EditorUndoRedoManager *undo_redo = EditorUndoRedoManager::get_singleton();
-	undo_redo->create_action_for_history(TTRN("Create AudioStreamPlayer", "Create AudioStreamPlayers", nodes.size()), editor_data->get_current_edited_scene_history_id());
+	undo_redo->create_action_for_history(TPL(nodes.size(), TTR("Create AudioStreamPlayer"), TTR("Create AudioStreamPlayers")), editor_data->get_current_edited_scene_history_id());
 	undo_redo->add_do_method(editor_selection, "clear");
 
 	for (int i = 0; i < nodes.size(); i++) {
@@ -714,7 +722,7 @@ void SceneTreeDock::_tool_selected(int p_tool, bool p_confirm_override) {
 				break;
 			}
 
-			EditorNode::get_singleton()->get_quick_open_dialog()->popup_dialog({ "PackedScene" }, callable_mp(this, &SceneTreeDock::_quick_open));
+			EditorNode::get_singleton()->get_quick_open_dialog()->popup_dialog_for_instantiating_scenes(callable_mp(this, &SceneTreeDock::_quick_open));
 		} break;
 		case TOOL_EXPAND_COLLAPSE: {
 			Tree *tree = scene_tree->get_scene_tree();
@@ -959,8 +967,7 @@ void SceneTreeDock::_tool_selected(int p_tool, bool p_confirm_override) {
 
 			undo_redo->commit_action();
 
-			NodePath np = full_selection.front()->get()->get_path();
-			TreeItem *item = scene_tree->get_scene_tree()->get_item_with_metadata(np);
+			TreeItem *item = scene_tree->get_node_item(full_selection.front()->get());
 			callable_mp(scene_tree->get_scene_tree(), &Tree::scroll_to_item).call_deferred(item, false);
 		} break;
 		case TOOL_DUPLICATE: {
@@ -1309,8 +1316,6 @@ void SceneTreeDock::_tool_selected(int p_tool, bool p_confirm_override) {
 				existing = root_name + "." + extensions.front()->get().to_lower();
 			}
 			new_scene_from_dialog->set_current_path(existing);
-
-			new_scene_from_dialog->set_title(TTRC("Save New Scene As..."));
 			new_scene_from_dialog->popup_file_dialog();
 		} break;
 		case TOOL_COPY_NODE_PATH: {
@@ -1376,7 +1381,6 @@ void SceneTreeDock::_tool_selected(int p_tool, bool p_confirm_override) {
 			bool editable = editable_state == STATE_CHECKED;
 
 			if (editable) {
-				editable_instance_remove_dialog->set_text(TTR("Disabling \"Editable Children\" will cause all properties of this subscene's descendant nodes to be reverted to their default."));
 				editable_instance_remove_dialog->popup_centered();
 			} else {
 				_toggle_editable_children(selection);
@@ -1393,25 +1397,25 @@ void SceneTreeDock::_tool_selected(int p_tool, bool p_confirm_override) {
 			}
 
 			ItemCheckState editable_state = _is_editable_children(selection);
-			ItemCheckState placeholder_state = _is_placeholder(selection);
-			bool editable = editable_state != STATE_UNCHECKED;
-			bool placeholder = placeholder_state == STATE_CHECKED;
-			// Fire confirmation dialog when children are editable.
-			if (editable && !placeholder) {
-				placeholder_editable_instance_remove_dialog->set_text(TTR("Enabling \"Load as Placeholder\" will disable \"Editable Children\" and cause all properties of the node to be reverted to their default."));
+			if (editable_state != STATE_UNCHECKED) {
+				// Fire confirmation dialog when children are editable.
 				placeholder_editable_instance_remove_dialog->popup_centered();
 			} else {
-				placeholder = !placeholder;
+				EditorUndoRedoManager *undo_redo = EditorUndoRedoManager::get_singleton();
+				undo_redo->create_action(TTR("Toggle Load as Placeholder"));
+
+				ItemCheckState placeholder_state = _is_placeholder(selection);
+				bool placeholder = placeholder_state == STATE_CHECKED;
 				for (Node *node : selection) {
 					if (node) {
-						if (placeholder) {
-							EditorNode::get_singleton()->get_edited_scene()->set_editable_instance(node, false);
-						}
-
-						node->set_scene_instance_load_placeholder(placeholder);
+						undo_redo->add_do_method(node, "set_scene_instance_load_placeholder", !placeholder);
+						undo_redo->add_undo_method(node, "set_scene_instance_load_placeholder", node->get_scene_instance_load_placeholder());
 					}
 				}
-				scene_tree->update_tree();
+
+				undo_redo->add_do_method(scene_tree, "update_tree");
+				undo_redo->add_undo_method(scene_tree, "update_tree");
+				undo_redo->commit_action();
 			}
 		} break;
 		case TOOL_SCENE_MAKE_LOCAL: {
@@ -1474,9 +1478,7 @@ void SceneTreeDock::_tool_selected(int p_tool, bool p_confirm_override) {
 				Node *node = e->get();
 				if (node) {
 					node->set_scene_inherited_state(Ref<SceneState>());
-					editor_data->reload_scene_from_memory(editor_data->get_edited_scene(), true);
-					scene_tree->clear_cache();
-					InspectorDock::get_inspector_singleton()->update_tree();
+					EditorNode::get_singleton()->soft_reload_edited_scene();
 				}
 			}
 		} break;
@@ -1872,8 +1874,11 @@ void SceneTreeDock::_notification(int p_what) {
 			Node *node_edited = Object::cast_to<Node>(InspectorDock::get_inspector_singleton()->get_edited_object());
 			if (node_edited) {
 				editor_selection->clear();
-				editor_selection->add_node(node_edited);
-				scene_tree->set_selected(node_edited);
+				const NodePath np = edited_scene->get_path_to(node_edited);
+				TreeItem *item = scene_tree->get_scene_tree()->get_item_with_metadata(np);
+				if (item) {
+					scene_tree->get_scene_tree()->set_selected(item);
+				}
 			}
 		} break;
 
@@ -2762,25 +2767,38 @@ void SceneTreeDock::_shader_creation_closed() {
 	shader_create_dialog->disconnect("canceled", callable_mp(this, &SceneTreeDock::_shader_creation_closed));
 }
 
-void SceneTreeDock::_toggle_editable_children_from_selection() {
+void SceneTreeDock::_toggle_editable_children_from_selection(bool p_reload) {
 	List<Node *> selection = editor_selection->get_full_selected_node_list();
-	_toggle_editable_children(selection);
+	_toggle_editable_children(selection, STATE_INDETERMINATE, p_reload);
 }
 
-void SceneTreeDock::_toggle_placeholder_from_selection() {
+void SceneTreeDock::_toggle_placeholder_from_selection(bool p_reload) {
+	EditorUndoRedoManager *undo_redo = EditorUndoRedoManager::get_singleton();
 	List<Node *> selection = editor_selection->get_full_selected_node_list();
-	ItemCheckState placeholder_state = _is_placeholder(selection);
-	bool placeholder = placeholder_state != STATE_CHECKED;
-	if (placeholder) {
-		_toggle_editable_children(selection, STATE_CHECKED);
-	}
 
-	for (Node *node : selection) {
-		if (node) {
-			node->set_scene_instance_load_placeholder(placeholder);
+	if (p_reload) {
+		for (Node *node : selection) {
+			if (node) {
+				node->set_scene_instance_load_placeholder(true);
+			}
+		}
+	} else {
+		// Explicit context is needed to workaround a bug with nesting actions in the undo manager.
+		undo_redo->create_action(TTR("Toggle Load as Placeholder"), UndoRedo::MERGE_DISABLE, edited_scene);
+
+		for (Node *node : selection) {
+			if (node) {
+				undo_redo->add_do_method(node, "set_scene_instance_load_placeholder", true);
+				undo_redo->add_undo_method(node, "set_scene_instance_load_placeholder", node->get_scene_instance_load_placeholder());
+			}
 		}
 	}
-	scene_tree->update_tree();
+
+	_toggle_editable_children(selection, STATE_CHECKED, p_reload);
+
+	if (!p_reload) {
+		undo_redo->commit_action();
+	}
 }
 
 void SceneTreeDock::_reparent_nodes_to_root(Node *p_root, const Array &p_nodes, Node *p_owner) {
@@ -2805,9 +2823,8 @@ void SceneTreeDock::_reparent_nodes_to_root(Node *p_root, const Array &p_nodes, 
 	}
 }
 
-void SceneTreeDock::_reparent_nodes_to_paths_with_transform_and_name(Node *p_root, const Array &p_nodes, const Array &p_paths, const Array &p_transforms, const Array &p_names, Node *p_owner) {
+void SceneTreeDock::_reparent_nodes_to_paths_with_name(Node *p_root, const Array &p_nodes, const Array &p_paths, const Array &p_names, Node *p_owner) {
 	ERR_FAIL_COND(p_nodes.size() != p_paths.size());
-	ERR_FAIL_COND(p_nodes.size() != p_transforms.size());
 	ERR_FAIL_COND(p_nodes.size() != p_names.size());
 
 	for (int i = 0; i < p_nodes.size(); i++) {
@@ -2821,15 +2838,6 @@ void SceneTreeDock::_reparent_nodes_to_paths_with_transform_and_name(Node *p_roo
 		node->get_owned_by(p_owner, &owned);
 		node->reparent(parent_node);
 		node->set_name(p_names[i]);
-		Node3D *node_3d = Object::cast_to<Node3D>(node);
-		if (node_3d) {
-			node_3d->set_transform(p_transforms[i]);
-		} else {
-			Node2D *node_2d = Object::cast_to<Node2D>(node);
-			if (node_2d) {
-				node_2d->set_transform(p_transforms[i]);
-			}
-		}
 
 		for (Node *F : owned) {
 			F->set_owner(p_owner);
@@ -2837,67 +2845,76 @@ void SceneTreeDock::_reparent_nodes_to_paths_with_transform_and_name(Node *p_roo
 	}
 }
 
-void SceneTreeDock::_toggle_editable_children(List<Node *> &p_nodes, ItemCheckState p_current_state) {
-	EditorUndoRedoManager *undo_redo = EditorUndoRedoManager::get_singleton();
-
-	undo_redo->create_action(TTR("Toggle Editable Children"));
-
+void SceneTreeDock::_toggle_editable_children(List<Node *> &p_nodes, ItemCheckState p_current_state, bool p_reload) {
 	bool is_indeterminate = p_current_state == STATE_INDETERMINATE;
 	ItemCheckState editable_state = is_indeterminate ? _is_editable_children(p_nodes) : p_current_state;
 	bool editable = editable_state != STATE_CHECKED;
 
+	EditorUndoRedoManager *undo_redo = EditorUndoRedoManager::get_singleton();
+	if (editable || !p_reload) {
+		undo_redo->create_action(TTR("Toggle Editable Children"));
+	}
+
 	for (Node *node : p_nodes) {
-		if (node) {
-			undo_redo->add_undo_method(EditorNode::get_singleton()->get_edited_scene(), "set_editable_instance", node, !editable);
-			undo_redo->add_do_method(EditorNode::get_singleton()->get_edited_scene(), "set_editable_instance", node, editable);
+		if (!node) {
+			continue;
+		}
 
-			if (editable) {
-				bool original_scene_instance_load_placeholder = node->get_scene_instance_load_placeholder();
+		if (editable) {
+			undo_redo->add_do_method(edited_scene, "set_editable_instance", node, true);
+			undo_redo->add_undo_method(edited_scene, "set_editable_instance", node, edited_scene->is_editable_instance(node));
 
-				undo_redo->add_undo_method(node, "set_scene_instance_load_placeholder", original_scene_instance_load_placeholder);
-				undo_redo->add_do_method(node, "set_scene_instance_load_placeholder", false);
+			undo_redo->add_do_method(node, "set_scene_instance_load_placeholder", false);
+			undo_redo->add_undo_method(node, "set_scene_instance_load_placeholder", node->get_scene_instance_load_placeholder());
+
+			undo_redo->add_do_method(Node3DEditor::get_singleton(), "update_all_gizmos", node);
+			undo_redo->add_undo_method(Node3DEditor::get_singleton(), "update_all_gizmos", node);
+		} else if (edited_scene->is_editable_instance(node)) {
+			if (p_reload) {
+				// No need for undo, as the history will be cleared with the scene reloaded.
+				edited_scene->set_editable_instance(node, false);
 			} else {
-				List<Node *> owned;
-				node->get_owned_by(edited_scene, &owned);
+				undo_redo->add_do_method(edited_scene, "set_editable_instance", node, false);
+				undo_redo->add_undo_method(edited_scene, "set_editable_instance", node, true);
+			}
 
-				// Get the original paths, transforms, and names for undo.
-				Array owned_nodes_array;
-				Array paths_array;
-				Array transform_array;
-				Array name_array;
+			List<Node *> owned;
+			node->get_owned_by(edited_scene, &owned);
 
-				for (Node *owned_node : owned) {
-					if (owned_node != node && owned_node != edited_scene && owned_node->get_owner() == edited_scene && owned_node->get_parent()->get_owner() != edited_scene) {
-						owned_nodes_array.push_back(owned_node);
+			// Get the original paths, transforms, and names for undo.
+			Array owned_nodes_array;
+			Array paths_array;
+			Array name_array;
+
+			for (Node *owned_node : owned) {
+				if (owned_node != node && owned_node != edited_scene && owned_node->get_owner() == edited_scene && owned_node->get_parent()->get_owner() != edited_scene) {
+					owned_nodes_array.push_back(owned_node);
+
+					if (!p_reload) {
 						paths_array.push_back(node->get_path_to(owned_node->get_parent()));
 						name_array.push_back(owned_node->get_name());
-						Node3D *node_3d = Object::cast_to<Node3D>(owned_node);
-						if (node_3d) {
-							transform_array.push_back(node_3d->get_transform());
-						} else {
-							Node2D *node_2d = Object::cast_to<Node2D>(owned_node);
-							if (node_2d) {
-								transform_array.push_back(node_2d->get_transform());
-							} else {
-								transform_array.push_back(Variant());
-							}
-						}
 					}
-				}
-
-				if (!owned_nodes_array.is_empty()) {
-					undo_redo->add_undo_method(this, "_reparent_nodes_to_paths_with_transform_and_name", node, owned_nodes_array, paths_array, transform_array, name_array, edited_scene);
-					undo_redo->add_do_method(this, "_reparent_nodes_to_root", node, owned_nodes_array, edited_scene);
 				}
 			}
 
-			undo_redo->add_undo_method(Node3DEditor::get_singleton(), "update_all_gizmos", node);
-			undo_redo->add_do_method(Node3DEditor::get_singleton(), "update_all_gizmos", node);
+			if (!owned_nodes_array.is_empty()) {
+				if (p_reload) {
+					_reparent_nodes_to_root(node, owned_nodes_array, edited_scene);
+				} else {
+					undo_redo->add_do_method(this, "_reparent_nodes_to_root", node, owned_nodes_array, edited_scene);
+					undo_redo->add_undo_method(this, "_reparent_nodes_to_paths_with_name", node, owned_nodes_array, paths_array, name_array, edited_scene);
+				}
+			}
 		}
 	}
-	undo_redo->add_undo_method(scene_tree, "update_tree");
-	undo_redo->add_do_method(scene_tree, "update_tree");
-	undo_redo->commit_action();
+
+	if (editable || !p_reload) {
+		undo_redo->add_undo_method(scene_tree, "update_tree");
+		undo_redo->add_do_method(scene_tree, "update_tree");
+		undo_redo->commit_action();
+	} else {
+		EditorNode::get_singleton()->soft_reload_edited_scene();
+	}
 }
 
 bool SceneTreeDock::_is_external(Node *p_node) const {
@@ -3007,6 +3024,7 @@ void SceneTreeDock::_delete_confirm(bool p_cut) {
 		undo_redo->add_undo_method(scene_tree, "update_tree");
 		undo_redo->add_undo_reference(edited_scene);
 	} else {
+		selection.sort_custom<Node::Comparator>();
 		// Delete nodes.
 		for (Node *n : selection) {
 			if (!n->is_inside_tree() || !n->get_parent()) {
@@ -3035,7 +3053,6 @@ void SceneTreeDock::_delete_confirm(bool p_cut) {
 		}
 
 		if (delete_tracks_checkbox->is_pressed() || p_cut) {
-			selection.sort_custom<Node::Comparator>(); // Sort nodes to keep positions.
 			HashMap<Node *, NodePath> path_renames;
 
 			// Delete from animations.
@@ -3168,10 +3185,14 @@ Node *SceneTreeDock::_do_create(Node *p_parent) {
 	Node *child = create_dialog->instantiate_selected<Node>();
 	ERR_FAIL_NULL_V(child, nullptr);
 
-	String new_name = p_parent->validate_child_name(child);
+	String new_name = child->get_name();
+	if (new_name.is_empty()) {
+		new_name = child->get_class();
+	}
 	if (GLOBAL_GET("editor/naming/node_name_casing").operator int() != NAME_CASING_PASCAL_CASE) {
 		new_name = adjust_name_casing(new_name);
 	}
+	new_name = p_parent->prevalidate_child_name(child, new_name);
 	child->set_name(new_name);
 
 	EditorUndoRedoManager *undo_redo = EditorUndoRedoManager::get_singleton();
@@ -3200,6 +3221,58 @@ Node *SceneTreeDock::_do_create(Node *p_parent) {
 	return child;
 }
 
+Node *SceneTreeDock::_do_create_multi(Ref<MultiNodeEdit> p_parent) {
+	Node *last_created = nullptr;
+	Ref<MultiNodeEdit> mne = memnew(MultiNodeEdit);
+	EditorUndoRedoManager *undo_redo = EditorUndoRedoManager::get_singleton();
+	undo_redo->create_action_for_history(TTR("Create Node(s)"), editor_data->get_current_edited_scene_history_id());
+
+	for (int i = 0; i < p_parent->get_node_count(); i++) {
+		Node *parent = edited_scene->get_node(p_parent->get_node(i));
+		Variant c = create_dialog->instantiate_selected();
+		Node *child = Object::cast_to<Node>(c);
+		ERR_FAIL_NULL_V(child, nullptr);
+
+		String new_name = parent->validate_child_name(child);
+		if (GLOBAL_GET("editor/naming/node_name_casing").operator int() != NAME_CASING_PASCAL_CASE) {
+			new_name = adjust_name_casing(new_name);
+		}
+		child->set_name(new_name);
+
+		if (edited_scene) {
+			parent->add_child(child, true);
+			child->set_owner(edited_scene);
+			undo_redo->add_do_method(parent, "add_child", child, true);
+			undo_redo->add_do_method(child, "set_owner", edited_scene);
+			undo_redo->add_do_reference(child);
+			undo_redo->add_undo_method(parent, "remove_child", child);
+
+			EditorDebuggerNode *ed = EditorDebuggerNode::get_singleton();
+			ed->live_debug_create_node(edited_scene->get_path_to(parent), child->get_class(), new_name);
+
+			undo_redo->add_do_method(ed, "live_debug_create_node", edited_scene->get_path_to(parent), child->get_class(), new_name);
+			undo_redo->add_undo_method(ed, "live_debug_remove_node", NodePath(String(edited_scene->get_path_to(parent)).path_join(new_name)));
+
+		} else {
+			EditorNode::get_singleton()->set_edited_scene(child);
+			scene_tree->update_tree();
+
+			undo_redo->add_do_method(EditorNode::get_singleton(), "set_edited_scene", child);
+			undo_redo->add_do_method(scene_tree, "update_tree");
+			undo_redo->add_do_reference(child);
+			undo_redo->add_undo_method(EditorNode::get_singleton(), "set_edited_scene", (Object *)nullptr);
+		}
+		mne->add_node(edited_scene->get_path_to(child));
+		last_created = child;
+	}
+	_post_do_create_multi(mne);
+
+	undo_redo->add_do_method(this, "_post_do_create_multi", mne);
+	undo_redo->commit_action(false);
+
+	return last_created;
+}
+
 void SceneTreeDock::_post_do_create(Node *p_child) {
 	editor_selection->clear();
 	editor_selection->add_node(p_child);
@@ -3222,24 +3295,58 @@ void SceneTreeDock::_post_do_create(Node *p_child) {
 	}
 }
 
+void SceneTreeDock::_post_do_create_multi(Ref<MultiNodeEdit> p_child) {
+	editor_selection->clear();
+	for (int i = 0; i < p_child->get_node_count(); i++) {
+		Node *child = edited_scene->get_node(p_child->get_node(i));
+		editor_selection->add_node(child);
+
+		// Make editor more comfortable, so some controls don't appear super shrunk.
+		Control *control = Object::cast_to<Control>(child);
+		if (control) {
+			Size2 ms = control->get_minimum_size();
+			if (ms.width < 4) {
+				ms.width = 40;
+			}
+			if (ms.height < 4) {
+				ms.height = 40;
+			}
+			if (control->is_layout_rtl()) {
+				control->set_position(control->get_position() - Vector2(ms.x, 0));
+			}
+			control->set_size(ms);
+		}
+	}
+	_push_item(p_child.ptr());
+
+	emit_signal(SNAME("node_created"), p_child);
+}
+
 void SceneTreeDock::_create() {
 	if (current_option == TOOL_NEW) {
-		Node *parent = nullptr;
-
 		if (edited_scene) {
+			Ref<MultiNodeEdit> mne = memnew(MultiNodeEdit);
 			// If root exists in edited scene
-			parent = scene_tree->get_selected();
-			if (!parent) {
-				parent = edited_scene;
+			const HashMap<ObjectID, Object *> &selection = editor_selection->get_selection();
+			if (selection.size() > 1) {
+				for (const KeyValue<ObjectID, Object *> &E : selection) {
+					if (Node *node = ObjectDB::get_instance<Node>(E.key)) {
+						mne->add_node(edited_scene->get_path_to(node));
+					}
+				}
+				_do_create_multi(mne);
+			} else {
+				Node *parent = selection.is_empty()
+						? edited_scene
+						: ObjectDB::get_instance<Node>(selection.begin()->key);
+				_do_create(parent);
 			}
-
 		} else {
 			// If no root exist in edited scene
-			parent = scene_root;
+			Node *parent = scene_root;
 			ERR_FAIL_NULL(parent);
+			_do_create(parent);
 		}
-
-		_do_create(parent);
 
 	} else if (current_option == TOOL_CHANGE_TYPE) {
 		const List<Node *> full_selection = editor_selection->get_full_selected_node_list();
@@ -3774,8 +3881,12 @@ void SceneTreeDock::_normalize_drop(Node *&to_node, int &to_pos, int p_type) {
 
 		to_node = to_node->get_parent();
 	} else if (p_type == 2) {
-		// Drop as first child, among others.
+		// Drop as first visible child, among others.
 		to_pos = 0;
+		int sibling_count = to_node->get_child_count();
+		while (to_pos < sibling_count && !_is_node_visible(to_node->get_child(to_pos, false))) {
+			to_pos++;
+		}
 	}
 }
 
@@ -4025,7 +4136,7 @@ void SceneTreeDock::_tree_rmb(const Vector2 &p_menu_pos) {
 	Ref<Script> existing_script;
 	bool existing_script_removable = true;
 	bool allow_attach_new_script = true;
-	if (selection.size() == 1) {
+	if (selection.size() > 0) {
 		BEGIN_SECTION()
 		Node *selected = selection.front()->get();
 
@@ -4033,9 +4144,11 @@ void SceneTreeDock::_tree_rmb(const Vector2 &p_menu_pos) {
 			subresources.clear();
 			menu_subresources->clear();
 			menu_subresources->reset_size();
-			_add_children_to_popup(selected, 0);
-			if (menu->get_item_count() > 0) {
-				menu->add_separator();
+			if (selection.size() == 1) {
+				_add_children_to_popup(selected, 0);
+				if (menu->get_item_count() > 0) {
+					menu->add_separator();
+				}
 			}
 
 			menu->add_icon_shortcut(get_editor_theme_icon(SNAME("Add")), ED_GET_SHORTCUT("scene_tree/add_child_node"), TOOL_NEW);
@@ -4043,7 +4156,9 @@ void SceneTreeDock::_tree_rmb(const Vector2 &p_menu_pos) {
 		}
 		menu->add_icon_shortcut(get_editor_theme_icon(SNAME("Collapse")), ED_GET_SHORTCUT("scene_tree/expand_collapse_all"), TOOL_EXPAND_COLLAPSE);
 
-		existing_script = selected->get_script();
+		if (selection.size() == 1) {
+			existing_script = selected->get_script();
+		}
 
 		if (EditorNode::get_singleton()->get_object_custom_type_base(selected) == existing_script) {
 			existing_script_removable = false;
@@ -5099,10 +5214,11 @@ void SceneTreeDock::_edit_subresource(int p_idx, const PopupMenu *p_from_menu) {
 
 void SceneTreeDock::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("_post_do_create"), &SceneTreeDock::_post_do_create);
+	ClassDB::bind_method(D_METHOD("_post_do_create_multi"), &SceneTreeDock::_post_do_create_multi);
 	ClassDB::bind_method(D_METHOD("_apply_owners_map"), &SceneTreeDock::_apply_owners_map);
 	ClassDB::bind_method(D_METHOD("_set_owners"), &SceneTreeDock::_set_owners);
 	ClassDB::bind_method(D_METHOD("_reparent_nodes_to_root"), &SceneTreeDock::_reparent_nodes_to_root);
-	ClassDB::bind_method(D_METHOD("_reparent_nodes_to_paths_with_transform_and_name"), &SceneTreeDock::_reparent_nodes_to_paths_with_transform_and_name);
+	ClassDB::bind_method(D_METHOD("_reparent_nodes_to_paths_with_name"), &SceneTreeDock::_reparent_nodes_to_paths_with_name);
 
 	ClassDB::bind_method(D_METHOD("_queue_update_script_button"), &SceneTreeDock::_queue_update_script_button);
 
@@ -5357,16 +5473,25 @@ SceneTreeDock::SceneTreeDock(Node *p_scene_root, EditorSelection *p_editor_selec
 	vb->add_child(delete_tracks_checkbox);
 
 	editable_instance_remove_dialog = memnew(ConfirmationDialog);
+	editable_instance_remove_dialog->set_text(TTRC("Disabling \"Editable Children\" will cause all properties of this subscene's descendant nodes to be reverted to their default.\nFor the reversion to be immediate, the scene needs to be reloaded (changes won't be discarded, but there's no undo)."));
+	editable_instance_remove_dialog->add_button(TTRC("OK (No Reload)"), false, "no_reload");
 	editable_instance_remove_dialog->set_flag(Window::FLAG_RESIZE_DISABLED, true);
 	add_child(editable_instance_remove_dialog);
-	editable_instance_remove_dialog->connect(SceneStringName(confirmed), callable_mp(this, &SceneTreeDock::_toggle_editable_children_from_selection));
+	editable_instance_remove_dialog->connect(SceneStringName(confirmed), callable_mp(this, &SceneTreeDock::_toggle_editable_children_from_selection).bind(true));
+	editable_instance_remove_dialog->connect("custom_action", callable_mp(this, &SceneTreeDock::_toggle_editable_children_from_selection).bind(false).unbind(1));
+	editable_instance_remove_dialog->connect("custom_action", callable_mp((Window *)editable_instance_remove_dialog, &ConfirmationDialog::hide).unbind(1));
 
 	placeholder_editable_instance_remove_dialog = memnew(ConfirmationDialog);
+	placeholder_editable_instance_remove_dialog->set_text(TTRC("Enabling \"Load as Placeholder\" will disable \"Editable Children\" and cause all properties of the node to be reverted to their default.\nFor the reversion to be immediate, the scene needs to be reloaded (changes won't be discarded, but there's no undo)"));
+	placeholder_editable_instance_remove_dialog->add_button(TTRC("OK (No Reload)"), false, "no_reload");
 	placeholder_editable_instance_remove_dialog->set_flag(Window::FLAG_RESIZE_DISABLED, true);
 	add_child(placeholder_editable_instance_remove_dialog);
-	placeholder_editable_instance_remove_dialog->connect(SceneStringName(confirmed), callable_mp(this, &SceneTreeDock::_toggle_placeholder_from_selection));
+	placeholder_editable_instance_remove_dialog->connect(SceneStringName(confirmed), callable_mp(this, &SceneTreeDock::_toggle_placeholder_from_selection).bind(true));
+	placeholder_editable_instance_remove_dialog->connect("custom_action", callable_mp(this, &SceneTreeDock::_toggle_placeholder_from_selection).bind(false).unbind(1));
+	placeholder_editable_instance_remove_dialog->connect("custom_action", callable_mp((Window *)placeholder_editable_instance_remove_dialog, &ConfirmationDialog::hide).unbind(1));
 
 	new_scene_from_dialog = memnew(EditorFileDialog);
+	new_scene_from_dialog->set_title(TTRC("Save New Scene As..."));
 	new_scene_from_dialog->set_file_mode(EditorFileDialog::FILE_MODE_SAVE_FILE);
 	new_scene_from_dialog->add_option(TTRC("Reset Position"), Vector<String>(), true);
 	new_scene_from_dialog->add_option(TTRC("Reset Rotation"), Vector<String>(), false);

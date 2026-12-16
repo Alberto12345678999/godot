@@ -771,7 +771,7 @@ void SizeFlagPresetPicker::_maximize_button_pressed() {
 	emit_signal("maximize_flag_toggled", maximize_button->is_pressed());
 }
 
-void SizeFlagPresetPicker::set_allowed_flags(Vector<SizeFlags> &p_flags) {
+void SizeFlagPresetPicker::set_allowed_flags(const Vector<SizeFlags> &p_flags) {
 	preset_buttons[SIZE_SHRINK_BEGIN]->set_disabled(!p_flags.has(SIZE_SHRINK_BEGIN));
 	preset_buttons[SIZE_SHRINK_CENTER]->set_disabled(!p_flags.has(SIZE_SHRINK_CENTER));
 	preset_buttons[SIZE_SHRINK_END]->set_disabled(!p_flags.has(SIZE_SHRINK_END));
@@ -779,14 +779,14 @@ void SizeFlagPresetPicker::set_allowed_flags(Vector<SizeFlags> &p_flags) {
 
 	expand_button->set_disabled(!p_flags.has(SIZE_EXPAND));
 	if (p_flags.has(SIZE_EXPAND)) {
-		expand_button->set_tooltip_text(TTRC("Enable to also set the Expand flag.\nDisable to only set Shrink/Fill flags."));
+		expand_button->set_tooltip_text(TTRC("Enable the Expand flag."));
 	} else {
 		expand_button->set_pressed(false);
 		expand_button->set_tooltip_text(TTRC("Some parents of the selected nodes do not support the Expand flag."));
 	}
 	maximize_button->set_disabled(!p_flags.has(SIZE_MAXIMIZE));
 	if (p_flags.has(SIZE_MAXIMIZE)) {
-		maximize_button->set_tooltip_text(TTRC("Enable to also set the Maximize flag.\nDisable to only set Shrink/Fill/Expand flags."));
+		maximize_button->set_tooltip_text(TTRC("Enable the Maximize flag."));
 	} else {
 		maximize_button->set_pressed(false);
 		maximize_button->set_tooltip_text(TTRC("Some parents of the selected nodes do not support the Maximize flag."));
@@ -851,16 +851,16 @@ SizeFlagPresetPicker::SizeFlagPresetPicker(bool p_vertical) {
 	expand_button = memnew(CheckButton);
 	expand_button->set_flat(true);
 	expand_button->set_text(TTRC("Expand"));
-	expand_button->set_tooltip_text(TTRC("Enable to also set the Expand flag.\nDisable to only set Shrink/Fill flags."));
 	expand_button->connect(SceneStringName(pressed), callable_mp(this, &SizeFlagPresetPicker::_expand_button_pressed));
 	main_vb->add_child(expand_button);
 
 	maximize_button = memnew(CheckButton);
 	maximize_button->set_flat(true);
 	maximize_button->set_text(TTRC("Maximize"));
-	maximize_button->set_tooltip_text(TTRC("Enable to also set the Maximize flag.\nDisable to only set Shrink/Fill/Expand flags."));
 	maximize_button->connect(SceneStringName(pressed), callable_mp(this, &SizeFlagPresetPicker::_maximize_button_pressed));
 	main_vb->add_child(maximize_button);
+
+	set_allowed_flags(Vector<SizeFlags>{ SIZE_SHRINK_BEGIN, SIZE_SHRINK_CENTER, SIZE_SHRINK_END, SIZE_FILL, SIZE_EXPAND, SIZE_MAXIMIZE });
 }
 
 // Toolbar.
@@ -904,8 +904,8 @@ void ControlEditorToolbar::_anchors_to_current_ratio() {
 	for (Node *E : selection) {
 		Control *control = Object::cast_to<Control>(E);
 		if (control) {
-			Point2 top_left_anchor = _position_to_anchor(control, Point2());
-			Point2 bottom_right_anchor = _position_to_anchor(control, control->get_size());
+			Point2 top_left_anchor = CanvasItemManipulator::position_to_anchor(control, Point2());
+			Point2 bottom_right_anchor = CanvasItemManipulator::position_to_anchor(control, control->get_size());
 			undo_redo->add_do_method(control, "set_anchor", SIDE_LEFT, top_left_anchor.x, false, true);
 			undo_redo->add_do_method(control, "set_anchor", SIDE_RIGHT, bottom_right_anchor.x, false, true);
 			undo_redo->add_do_method(control, "set_anchor", SIDE_TOP, top_left_anchor.y, false, true);
@@ -944,6 +944,7 @@ void ControlEditorToolbar::_anchor_mode_toggled(bool p_status) {
 
 	anchors_mode = p_status;
 	CanvasItemEditor::get_singleton()->update_viewport();
+	emit_signal("anchors_mode_toggled", anchors_mode);
 }
 
 void ControlEditorToolbar::_container_flags_selected(int p_flags, bool p_vertical) {
@@ -1043,30 +1044,11 @@ void ControlEditorToolbar::_maximize_flag_toggled(bool p_maximize, bool p_vertic
 	undo_redo->commit_action();
 }
 
-Vector2 ControlEditorToolbar::_position_to_anchor(const Control *p_control, Vector2 position) {
-	ERR_FAIL_NULL_V(p_control, Vector2());
-
-	Rect2 parent_rect = p_control->get_parent_anchorable_rect();
-
-	Vector2 output;
-	if (p_control->is_layout_rtl()) {
-		output.x = (parent_rect.size.x == 0) ? 0.0 : (parent_rect.size.x - p_control->get_transform().xform(position).x - parent_rect.position.x) / parent_rect.size.x;
-	} else {
-		output.x = (parent_rect.size.x == 0) ? 0.0 : (p_control->get_transform().xform(position).x - parent_rect.position.x) / parent_rect.size.x;
-	}
-	output.y = (parent_rect.size.y == 0) ? 0.0 : (p_control->get_transform().xform(position).y - parent_rect.position.y) / parent_rect.size.y;
-	return output;
-}
-
-bool ControlEditorToolbar::_is_node_locked(const Node *p_node) {
-	return p_node->get_meta("_edit_lock_", false);
-}
-
 List<Control *> ControlEditorToolbar::_get_edited_controls() {
 	List<Control *> selection;
 	for (const KeyValue<ObjectID, Object *> &E : editor_selection->get_selection()) {
 		Control *control = ObjectDB::get_instance<Control>(E.key);
-		if (control && control->is_visible_in_tree() && control->get_viewport() == EditorNode::get_singleton()->get_scene_root() && !_is_node_locked(control)) {
+		if (control && control->is_visible_in_tree() && control->get_viewport() == EditorNode::get_singleton()->get_scene_root() && !CanvasItemManipulator::is_node_locked(control)) {
 			selection.push_back(control);
 		}
 	}
@@ -1308,6 +1290,10 @@ void ControlEditorToolbar::_notification(int p_what) {
 			containers_button->set_button_icon(get_editor_theme_icon(SNAME("ContainerLayout")));
 		} break;
 	}
+}
+
+void ControlEditorToolbar::_bind_methods() {
+	ADD_SIGNAL(MethodInfo("anchors_mode_toggled", PropertyInfo(Variant::BOOL, "enabled")));
 }
 
 ControlEditorToolbar::ControlEditorToolbar() {

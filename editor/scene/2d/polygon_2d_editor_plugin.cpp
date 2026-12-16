@@ -551,8 +551,10 @@ void Polygon2DEditor::_canvas_input(const Ref<InputEvent> &p_input) {
 					Vector2 pos = mtx.affine_inverse().xform(snap_point(mb->get_position()));
 
 					previous_polygon.push_back(pos);
-					previous_uv.push_back(pos);
-					if (previous_colors.size()) {
+					if (!previous_uv.is_empty()) {
+						previous_uv.push_back(pos);
+					}
+					if (!previous_colors.is_empty()) {
 						previous_colors.push_back(Color(1, 1, 1));
 					}
 
@@ -608,8 +610,10 @@ void Polygon2DEditor::_canvas_input(const Ref<InputEvent> &p_input) {
 					}
 
 					previous_polygon.remove_at(closest);
-					previous_uv.remove_at(closest);
-					if (previous_colors.size()) {
+					if (!previous_uv.is_empty()) {
+						previous_uv.remove_at(closest);
+					}
+					if (!previous_colors.is_empty()) {
 						previous_colors.remove_at(closest);
 					}
 
@@ -1410,7 +1414,6 @@ Polygon2DEditor::Polygon2DEditor() {
 		action_buttons[i]->set_toggle_mode(true);
 		toolbar->add_child(action_buttons[i]);
 		action_buttons[i]->connect(SceneStringName(pressed), callable_mp(this, &Polygon2DEditor::_set_action).bind(i));
-		action_buttons[i]->set_focus_mode(FOCUS_ACCESSIBILITY);
 	}
 
 	action_buttons[ACTION_CREATE]->set_tooltip_text(TTR("Create Polygon"));
@@ -1499,7 +1502,6 @@ Polygon2DEditor::Polygon2DEditor() {
 	b_snap_enable->set_theme_type_variation(SceneStringName(FlatButton));
 	toolbar->add_child(b_snap_enable);
 	b_snap_enable->set_text(TTR("Snap"));
-	b_snap_enable->set_focus_mode(FOCUS_ACCESSIBILITY);
 	b_snap_enable->set_toggle_mode(true);
 	b_snap_enable->set_pressed(use_snap);
 	b_snap_enable->set_tooltip_text(TTR("Enable Snap"));
@@ -1509,7 +1511,6 @@ Polygon2DEditor::Polygon2DEditor() {
 	b_snap_grid->set_theme_type_variation(SceneStringName(FlatButton));
 	toolbar->add_child(b_snap_grid);
 	b_snap_grid->set_text(TTR("Grid"));
-	b_snap_grid->set_focus_mode(FOCUS_ACCESSIBILITY);
 	b_snap_grid->set_toggle_mode(true);
 	b_snap_grid->set_pressed(snap_show_grid);
 	b_snap_grid->set_tooltip_text(TTR("Show Grid"));

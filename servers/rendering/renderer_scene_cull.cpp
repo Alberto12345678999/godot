@@ -127,7 +127,7 @@ void RendererSceneCull::camera_set_xr_projections(RID p_camera, TypedArray<Proje
 
 	Camera *camera = camera_owner.get_or_null(p_camera);
 	ERR_FAIL_NULL(camera);
-	camera->type = Camera::MULTIVIEW_PROJECTION;
+	camera->type = Camera::XR;
 	camera->offsets.resize(p_projections.size());
 	camera->projections.resize(p_projections.size());
 	for (int i = 0; i < p_projections.size(); i++) {
@@ -181,6 +181,14 @@ void RendererSceneCull::camera_set_use_vertical_aspect(RID p_camera, bool p_enab
 bool RendererSceneCull::is_camera(RID p_camera) const {
 	return camera_owner.owns(p_camera);
 }
+
+#ifndef XR_DISABLED
+bool RendererSceneCull::is_xr_camera(RID p_camera) const {
+	Camera *camera = camera_owner.get_or_null(p_camera);
+	ERR_FAIL_NULL_V(camera, false);
+	return camera->type == Camera::XR;
+}
+#endif
 
 /* OCCLUDER API */
 
@@ -1501,7 +1509,7 @@ void RendererSceneCull::_update_instance_visibility_dependencies(Instance *p_ins
 		vd.range_end = p_instance->visibility_range_end;
 		vd.range_begin_margin = p_instance->visibility_range_begin_margin;
 		vd.range_end_margin = p_instance->visibility_range_end_margin;
-		vd.position = p_instance->transformed_aabb.get_center();
+		vd.bounds = p_instance->transformed_aabb;
 		vd.array_index = p_instance->array_index;
 		vd.fade_mode = p_instance->visibility_range_fade_mode;
 
@@ -1880,7 +1888,7 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 	}
 
 	if (p_instance->visibility_index != -1) {
-		p_instance->scenario->instance_visibility[p_instance->visibility_index].position = p_instance->transformed_aabb.get_center();
+		p_instance->scenario->instance_visibility[p_instance->visibility_index].bounds = p_instance->transformed_aabb;
 	}
 
 	//move instance and repair
@@ -2775,7 +2783,7 @@ void RendererSceneCull::render_camera(const Ref<RenderSceneBuffers> &p_render_bu
 			camera->projections.resize(1);
 			camera->projections[0] = projection;
 		} break;
-		case Camera::MULTIVIEW_PROJECTION:
+		case Camera::XR:
 			break;
 	}
 
@@ -2852,7 +2860,7 @@ void RendererSceneCull::_visibility_cull(const VisibilityCullData &cull_data, ui
 
 template <bool p_fade_check>
 int RendererSceneCull::_visibility_range_check(InstanceVisibilityData &r_vis_data, const Vector3 &p_camera_pos, uint64_t p_viewport_mask) {
-	float dist = p_camera_pos.distance_to(r_vis_data.position);
+	float dist = r_vis_data.bounds.distance_to(p_camera_pos);
 	const RSE::VisibilityRangeFadeMode &fade_mode = r_vis_data.fade_mode;
 
 	float begin_offset = -r_vis_data.range_begin_margin;

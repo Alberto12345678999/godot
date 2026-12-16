@@ -1011,7 +1011,7 @@ void MaterialStorage::MaterialData::update_textures(const HashMap<StringName, Va
 						}
 						tex->detect_normal_callback(tex->detect_normal_callback_ud);
 					}
-					if (tex->detect_roughness_callback && (p_texture_uniforms[i].hint >= ShaderLanguage::ShaderNode::Uniform::HINT_ROUGHNESS_R || p_texture_uniforms[i].hint <= ShaderLanguage::ShaderNode::Uniform::HINT_ROUGHNESS_GRAY)) {
+					if (tex->detect_roughness_callback && p_texture_uniforms[i].hint >= ShaderLanguage::ShaderNode::Uniform::HINT_ROUGHNESS_R && p_texture_uniforms[i].hint <= ShaderLanguage::ShaderNode::Uniform::HINT_ROUGHNESS_GRAY) {
 						//find the normal texture
 						roughness_detect_texture = tex;
 						roughness_channel = RSE::TextureDetectRoughnessChannel(p_texture_uniforms[i].hint - ShaderLanguage::ShaderNode::Uniform::HINT_ROUGHNESS_R);
@@ -1081,6 +1081,7 @@ RID MaterialStorage::MaterialData::get_default_texture_id(ShaderLanguage::DataTy
 	switch (p_type) {
 		case ShaderLanguage::TYPE_ISAMPLER2D:
 		case ShaderLanguage::TYPE_USAMPLER2D:
+		case ShaderLanguage::TYPE_SAMPLEREXT:
 		case ShaderLanguage::TYPE_SAMPLER2D: {
 			switch (p_hint) {
 				case ShaderLanguage::ShaderNode::Uniform::HINT_DEFAULT_BLACK: {
